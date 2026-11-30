@@ -9,7 +9,7 @@ permissions:
 jobs:
   inspect-and-test-upload:
     # macOS حقيقي - إصدار محدد بدلاً من latest
-    runs-on: macos-15
+    runs-on: macos-15-intel
 
     timeout-minutes: 20
 
