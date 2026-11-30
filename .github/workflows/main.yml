@@ -1,0 +1,44 @@
+name: iOS vs Android Image Upload Lab
+
+on:
+  workflow_dispatch:
+
+jobs:
+  inspect-and-test-upload:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create base test image using macOS sips
+        run: |
+          mkdir -p test_assets
+          # إنشاء صورة بسيطة 1200x800 بصيغة PNG ثم تحويلها إلى JPEG
+          python3 - << 'EOF'
+          from PIL import Image, ImageDraw
+          img = Image.new("RGB", (1200, 800), color=(30, 90, 180))
+          draw = ImageDraw.Draw(img)
+          draw.rectangle([100, 100, 1100, 700], outline=(255, 255, 255), width=6)
+          img.save("test_assets/sample_base.png")
+          EOF
+          sips -s format jpeg -s formatOptions 85 test_assets/sample_base.png --out test_assets/ios_like.jpg
+
+      - name: Inspect image metadata and dimensions
+        run: |
+          echo "=== sips info (JPEG) ==="
+          sips -g all test_assets/ios_like.jpg
+          ls -lh test_assets/
+
+      - name: Simulate compressed upload variant (like social media compression)
+        run: |
+          # محاكاة ضغط المنصة وتصغير الأبعاد قبل/أثناء الرفع
+          sips -Z 1080 -s format jpeg -s formatOptions 70 test_assets/ios_like.jpg --out test_assets/compressed_upload.jpg
+          echo "Original size vs Compressed size:"
+          ls -lh test_assets/ios_like.jpg test_assets/compressed_upload.jpg
+
+      - name: Test multipart/form-data upload via curl
+        run: |
+          curl -s -X POST https://httpbin.org/post \
+            -F "platform=ios_simulation" \
+            -F "photo=@test_assets/compressed_upload.jpg;type=image/jpeg" \
+            | python3 -m json.tool | head -n 45
