@@ -1,5 +1,5 @@
 
-name: iOS vs Android Image Upload Lab
+name: Android vs iPhone Upload Quality Lab
 
 on:
   workflow_dispatch:
@@ -8,141 +8,288 @@ permissions:
   contents: read
 
 jobs:
-  inspect-and-test-upload:
+  image-quality-lab:
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Identify macOS runner
+      - name: Identify macOS environment
         run: |
-          echo "=== macOS Version ==="
+          echo "=== MACOS VERSION ==="
           sw_vers
-          echo "=== Hardware ==="
+          echo "=== HARDWARE ==="
           uname -a
-          echo "=== Python ==="
+          echo "=== PYTHON ==="
           python3 --version
-          echo "=== SIPS ==="
-          sips --version
 
-      - name: Setup Python virtual environment
+      - name: Setup Python environment
         run: |
           python3 -m venv .venv
           source .venv/bin/activate
           python -m pip install --upgrade pip
-          python -m pip install Pillow
+          python -m pip install Pillow numpy scikit-image
 
-      - name: Create test image
+      - name: Generate test images and compression variants
         run: |
           source .venv/bin/activate
-          mkdir -p test_assets
 
-          python - << 'EOF'
-          from PIL import Image, ImageDraw
+          mkdir -p test_assets reports
 
-          img = Image.new("RGB", (1200, 800), (30, 90, 180))
-          draw = ImageDraw.Draw(img)
+          cat > image_lab.py <<'PY'
+          from PIL import Image, ImageDraw, ImageFont, ImageCms
+          import numpy as np
+          import os, json, csv, io
 
-          draw.rectangle(
-              [100, 100, 1100, 700],
-              outline=(255, 255, 255),
-              width=6
+          from skimage.metrics import (
+              peak_signal_noise_ratio,
+              structural_similarity
           )
 
-          img.save("test_assets/sample_base.png")
-          print("SUCCESS: Base image created")
-          EOF
+          os.makedirs("test_assets", exist_ok=True)
+          os.makedirs("reports", exist_ok=True)
 
-      - name: Convert image using macOS SIPS
-        run: |
-          sips -s format jpeg \
-               -s formatOptions 85 \
-               test_assets/sample_base.png \
-               --out test_assets/ios_like.jpg
+          W, H = 1600, 1200
 
-      - name: Inspect image metadata
+          # Generate controlled synthetic test chart
+          y, x = np.mgrid[0:H, 0:W]
+
+          gradient = np.zeros((H, W, 3), dtype=np.uint8)
+          gradient[:, :, 0] = (x * 255 / W).astype(np.uint8)
+          gradient[:, :, 1] = (y * 255 / H).astype(np.uint8)
+          gradient[:, :, 2] = (
+              (x + y) * 255 / (W + H)
+          ).astype(np.uint8)
+
+          img = Image.fromarray(gradient, "RGB")
+          draw = ImageDraw.Draw(img)
+
+          # Fine details and edges
+          for i in range(0, W, 12):
+              draw.line((i, 0, i, H), fill=(255,255,255), width=1)
+
+          for i in range(0, H, 12):
+              draw.line((0, i, W, i), fill=(0,0,0), width=1)
+
+          # Color patches
+          colors = [
+              (255,0,0), (0,255,0), (0,0,255),
+              (255,255,0), (255,0,255), (0,255,255),
+              (128,128,128), (30,30,30), (240,240,240)
+          ]
+
+          for i, color in enumerate(colors):
+              px = 50 + (i % 3) * 170
+              py = 50 + (i // 3) * 120
+              draw.rectangle(
+                  (px, py, px+130, py+80),
+                  fill=color,
+                  outline="white",
+                  width=3
+              )
+
+          # Text and fine edges
+          draw.text(
+              (50, 450),
+              "IMAGE QUALITY TEST - ANDROID VS IPHONE",
+              fill="white"
+          )
+
+          # Save lossless reference
+          img.save("test_assets/reference.png")
+
+          # Embed an sRGB profile in JPEG outputs
+          profile = ImageCms.ImageCmsProfile(
+              ImageCms.createProfile("sRGB")
+          ).tobytes()
+
+          results = []
+
+          def save_jpeg(image, name, quality, subsampling):
+              path = f"test_assets/{name}.jpg"
+              image.save(
+                  path,
+                  "JPEG",
+                  quality=quality,
+                  subsampling=subsampling,
+                  optimize=True,
+                  icc_profile=profile
+              )
+              return path
+
+          # JPEG quality experiments
+          for quality in [95, 85, 75]:
+              path = save_jpeg(
+                  img,
+                  f"jpeg_q{quality}_444",
+                  quality,
+                  0
+              )
+              results.append(path)
+
+          # Chroma subsampling experiment
+          path = save_jpeg(
+              img,
+              "jpeg_q85_420",
+              85,
+              2
+          )
+          results.append(path)
+
+          # Resize experiment
+          resized = img.resize(
+              (1080, 810),
+              Image.Resampling.LANCZOS
+          )
+
+          path = save_jpeg(
+              resized,
+              "resize_1080_q85",
+              85,
+              2
+          )
+          results.append(path)
+
+          # Double compression experiment
+          first = Image.open(
+              "test_assets/jpeg_q85_420.jpg"
+          ).convert("RGB")
+
+          path = save_jpeg(
+              first,
+              "double_compression_q85",
+              85,
+              2
+          )
+          results.append(path)
+
+          # WebP experiment
+          webp_path = "test_assets/webp_q85.webp"
+          img.save(
+              webp_path,
+              "WEBP",
+              quality=85,
+              method=6
+          )
+          results.append(webp_path)
+
+          # Lossless PNG reference
+          print("Reference image generated")
+          print("Variants:", len(results))
+
+          # Calculate quality metrics
+          reference = img
+
+          for path in results:
+              test = Image.open(path).convert("RGB")
+
+              ref = reference.resize(
+                  test.size,
+                  Image.Resampling.LANCZOS
+              )
+
+              a = np.asarray(ref)
+              b = np.asarray(test)
+
+              psnr = float(
+                  peak_signal_noise_ratio(
+                      a, b, data_range=255
+                  )
+              )
+
+              ssim = float(
+                  structural_similarity(
+                      a, b,
+                      channel_axis=2,
+                      data_range=255
+                  )
+              )
+
+              size = os.path.getsize(path)
+
+              results_entry = {
+                  "file": os.path.basename(path),
+                  "width": test.width,
+                  "height": test.height,
+                  "size_bytes": size,
+                  "psnr_db": round(psnr, 3),
+                  "ssim": round(ssim, 5)
+              }
+
+              globals().setdefault("report", []).append(
+                  results_entry
+              )
+
+              print(json.dumps(results_entry))
+
+          # Save JSON report
+          with open("reports/quality_report.json", "w") as f:
+              json.dump(report, f, indent=2)
+
+          # Save CSV report
+          with open("reports/quality_report.csv", "w") as f:
+              writer = csv.DictWriter(
+                  f,
+                  fieldnames=report[0].keys()
+              )
+              writer.writeheader()
+              writer.writerows(report)
+
+          print("QUALITY REPORT CREATED")
+          PY
+
+          python image_lab.py
+
+      - name: Inspect generated images
         run: |
-          echo "=== JPEG METADATA ==="
-          sips -g all test_assets/ios_like.jpg
+          echo "=== IMAGE INFORMATION ==="
+          sips -g all test_assets/jpeg_q85_420.jpg
 
           echo "=== FILE SIZES ==="
           ls -lh test_assets/
 
-      - name: Simulate compressed upload
-        run: |
-          sips -Z 1080 \
-               -s format jpeg \
-               -s formatOptions 70 \
-               test_assets/ios_like.jpg \
-               --out test_assets/compressed_upload.jpg
-
-          echo "=== COMPRESSION RESULTS ==="
-          ls -lh test_assets/
-
-      - name: Verify image files
-        run: |
-          source .venv/bin/activate
-
-          python - << 'EOF'
-          from PIL import Image
-
-          files = [
-              "test_assets/sample_base.png",
-              "test_assets/ios_like.jpg",
-              "test_assets/compressed_upload.jpg"
-          ]
-
-          for path in files:
-              with Image.open(path) as img:
-                  print(
-                      f"VALID: {path} | "
-                      f"Size: {img.size} | "
-                      f"Format: {img.format}"
-                  )
-                  img.verify()
-          EOF
-
-      - name: Test multipart image upload
+      - name: Test real multipart upload
         run: |
           curl --fail-with-body \
                --silent \
                --show-error \
                --max-time 60 \
                -X POST https://httpbin.org/post \
-               -F "platform=ios_simulation" \
-               -F "photo=@test_assets/compressed_upload.jpg;type=image/jpeg" \
+               -F "platform=android_simulation" \
+               -F "photo=@test_assets/jpeg_q85_420.jpg;type=image/jpeg" \
                -o response.json
 
-          echo "=== SERVER RESPONSE ==="
-          python3 -m json.tool response.json
+          echo "UPLOAD REQUEST COMPLETED"
 
-      - name: Verify upload response
+      - name: Verify server received image
         run: |
-          python3 - << 'EOF'
+          python3 - <<'PY'
           import json
 
           with open("response.json") as f:
               data = json.load(f)
 
-          assert data.get("files", {}).get("photo"), \
-              "ERROR: Uploaded image not found in server response"
+          assert "photo" in data.get("files", {}), \
+              "Image was not received"
 
-          assert data.get("form", {}).get("platform") == "ios_simulation", \
-              "ERROR: Platform field missing"
+          assert data.get("form", {}).get("platform") == \
+              "android_simulation", \
+              "Platform field missing"
 
-          print("SUCCESS: Image uploaded and received by server")
+          print("SUCCESS: Image received by server")
           print("Platform:", data["form"]["platform"])
-          print("Upload verified!")
-          EOF
+          PY
 
-      - name: Upload test artifacts
+      - name: Upload laboratory reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: macos-image-upload-results
+          name: image-quality-lab-results
           path: |
             test_assets/
+            reports/
             response.json
-          if-no-files-found: ignore
+          if-no-files-found: warn
+          retention-days: 14
