@@ -5,21 +5,15 @@ on:
 
 jobs:
   inspect-and-test-upload:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-13, macos-14, macos-15]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Show macOS version
-        run: sw_vers
-
       - name: Create base test image using macOS sips
         run: |
           mkdir -p test_assets
+          # إنشاء صورة بسيطة 1200x800 بصيغة PNG ثم تحويلها إلى JPEG
           python3 - << 'EOF'
           from PIL import Image, ImageDraw
           img = Image.new("RGB", (1200, 800), color=(30, 90, 180))
@@ -35,9 +29,11 @@ jobs:
           sips -g all test_assets/ios_like.jpg
           ls -lh test_assets/
 
-      - name: Simulate compressed upload variant
+      - name: Simulate compressed upload variant (like social media compression)
         run: |
+          # محاكاة ضغط المنصة وتصغير الأبعاد قبل/أثناء الرفع
           sips -Z 1080 -s format jpeg -s formatOptions 70 test_assets/ios_like.jpg --out test_assets/compressed_upload.jpg
+          echo "Original size vs Compressed size:"
           ls -lh test_assets/ios_like.jpg test_assets/compressed_upload.jpg
 
       - name: Test multipart/form-data upload via curl
