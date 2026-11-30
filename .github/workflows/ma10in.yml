@@ -1,3 +1,4 @@
+
 name: iOS vs Android Image Upload Lab
 
 on:
@@ -8,10 +9,8 @@ permissions:
 
 jobs:
   inspect-and-test-upload:
-    # macOS حقيقي - إصدار محدد بدلاً من latest
     runs-on: macos-15-intel
-
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -25,19 +24,22 @@ jobs:
           uname -a
           echo "=== Python ==="
           python3 --version
-          echo "=== sips ==="
+          echo "=== SIPS ==="
           sips --version
 
-      - name: Install Python dependencies
+      - name: Setup Python virtual environment
         run: |
-          python3 -m pip install --upgrade pip
-          python3 -m pip install Pillow
+          python3 -m venv .venv
+          source .venv/bin/activate
+          python -m pip install --upgrade pip
+          python -m pip install Pillow
 
-      - name: Create base test image
+      - name: Create test image
         run: |
+          source .venv/bin/activate
           mkdir -p test_assets
 
-          python3 - << 'EOF'
+          python - << 'EOF'
           from PIL import Image, ImageDraw
 
           img = Image.new("RGB", (1200, 800), (30, 90, 180))
@@ -50,10 +52,10 @@ jobs:
           )
 
           img.save("test_assets/sample_base.png")
-          print("Base image created successfully")
+          print("SUCCESS: Base image created")
           EOF
 
-      - name: Convert image using macOS sips
+      - name: Convert image using macOS SIPS
         run: |
           sips -s format jpeg \
                -s formatOptions 85 \
@@ -62,10 +64,10 @@ jobs:
 
       - name: Inspect image metadata
         run: |
-          echo "=== Image metadata ==="
+          echo "=== JPEG METADATA ==="
           sips -g all test_assets/ios_like.jpg
 
-          echo "=== File sizes ==="
+          echo "=== FILE SIZES ==="
           ls -lh test_assets/
 
       - name: Simulate compressed upload
@@ -76,25 +78,33 @@ jobs:
                test_assets/ios_like.jpg \
                --out test_assets/compressed_upload.jpg
 
-          ls -lh test_assets/ios_like.jpg \
-                 test_assets/compressed_upload.jpg
+          echo "=== COMPRESSION RESULTS ==="
+          ls -lh test_assets/
 
       - name: Verify image files
         run: |
-          python3 - << 'EOF'
+          source .venv/bin/activate
+
+          python - << 'EOF'
           from PIL import Image
 
-          for path in [
+          files = [
               "test_assets/sample_base.png",
               "test_assets/ios_like.jpg",
               "test_assets/compressed_upload.jpg"
-          ]:
-              img = Image.open(path)
-              img.verify()
-              print(f"VALID: {path}")
+          ]
+
+          for path in files:
+              with Image.open(path) as img:
+                  print(
+                      f"VALID: {path} | "
+                      f"Size: {img.size} | "
+                      f"Format: {img.format}"
+                  )
+                  img.verify()
           EOF
 
-      - name: Test multipart upload
+      - name: Test multipart image upload
         run: |
           curl --fail-with-body \
                --silent \
@@ -105,13 +115,33 @@ jobs:
                -F "photo=@test_assets/compressed_upload.jpg;type=image/jpeg" \
                -o response.json
 
+          echo "=== SERVER RESPONSE ==="
           python3 -m json.tool response.json
+
+      - name: Verify upload response
+        run: |
+          python3 - << 'EOF'
+          import json
+
+          with open("response.json") as f:
+              data = json.load(f)
+
+          assert data.get("files", {}).get("photo"), \
+              "ERROR: Uploaded image not found in server response"
+
+          assert data.get("form", {}).get("platform") == "ios_simulation", \
+              "ERROR: Platform field missing"
+
+          print("SUCCESS: Image uploaded and received by server")
+          print("Platform:", data["form"]["platform"])
+          print("Upload verified!")
+          EOF
 
       - name: Upload test artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: image-upload-test-results
+          name: macos-image-upload-results
           path: |
             test_assets/
             response.json
