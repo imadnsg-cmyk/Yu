@@ -76,27 +76,35 @@ android {
     "app/src/main/java/com/pixelforge/app/MainActivity.kt": """package com.pixelforge.app
 
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.view.Gravity
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileOutputStream
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
     private lateinit var report: TextView
+    private lateinit var previewImage: ImageView
+    private lateinit var improvementSummary: TextView
     private var selected: Uri? = null
+    private var originalSizeBytes: Long = -1L
+    private var origWidth: Int = 0
+    private var origHeight: Int = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -108,7 +116,7 @@ class MainActivity : Activity() {
             text = "PixelForge\\nAndroid Image Quality Engine"
             textSize = 25f
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 24)
+            setPadding(0, 0, 0, 20)
         })
         layout.addView(Button(this).apply {
             text = "Choose image"
@@ -126,9 +134,25 @@ class MainActivity : Activity() {
         report = TextView(this).apply {
             textSize = 15f
             text = "Choose a photo to inspect dimensions, format and file size."
-            setPadding(4, 24, 4, 4)
+            setPadding(4, 20, 4, 12)
         }
         layout.addView(report)
+
+        previewImage = ImageView(this).apply {
+            adjustViewBounds = true
+            maxHeight = 900
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(0, 8, 0, 12)
+        }
+        layout.addView(previewImage)
+
+        improvementSummary = TextView(this).apply {
+            textSize = 15f
+            text = ""
+            setPadding(4, 8, 4, 12)
+        }
+        layout.addView(improvementSummary)
+
         setContentView(ScrollView(this).apply { addView(layout) })
     }
 
@@ -136,15 +160,20 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 41 && resultCode == RESULT_OK) {
             selected = data?.data
+            improvementSummary.text = ""
+            previewImage.setImageDrawable(null)
             selected?.let { uri ->
                 try {
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                    origWidth = opts.outWidth
+                    origHeight = opts.outHeight
                     val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
                         val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                         if (i >= 0 && c.moveToFirst()) c.getString(i) else "Image"
                     } ?: "Image"
                     val bytes = contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+                    originalSizeBytes = bytes
                     report.text = "ANALYSIS\\nName: $name\\nFormat: ${opts.outMimeType ?: "Unknown"}\\n" +
                         "Dimensions: ${opts.outWidth} × ${opts.outHeight}\\n" +
                         "Size: ${if (bytes >= 0) "%.2f MB".format(bytes / 1048576.0) else "Unknown"}"
@@ -178,14 +207,71 @@ class MainActivity : Activity() {
             } else {
                 bitmap
             }
+
+            val jpegQuality = 95
             val bytes = ByteArrayOutputStream()
-            check(outBitmap.compress(Bitmap.CompressFormat.JPEG, 95, bytes))
-            val outDir = getExternalFilesDir(null) ?: filesDir
-            val file = File(outDir, "PixelForge_${System.currentTimeMillis()}.jpg")
-            FileOutputStream(file).use { it.write(bytes.toByteArray()) }
-            report.text = report.text.toString() + "\\n\\nEXPORT COMPLETE\\n${file.absolutePath}\\n" +
-                "Output: ${outBitmap.width} × ${outBitmap.height}\\nJPEG quality: 95\\n" +
-                "Size: %.2f MB".format(bytes.size() / 1048576.0)
+            check(outBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, bytes))
+            val imageBytes = bytes.toByteArray()
+
+            val fileName = "PixelForge_${System.currentTimeMillis()}.jpg"
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/PixelForge")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+
+            val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } else {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
+
+            val savedUri = contentResolver.insert(collection, values)
+                ?: error("Failed to create MediaStore entry")
+
+            contentResolver.openOutputStream(savedUri)?.use { out ->
+                out.write(imageBytes)
+            } ?: error("Failed to open output stream")
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                contentResolver.update(savedUri, values, null, null)
+            }
+
+            val previewDecoded = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+            previewImage.setImageBitmap(previewDecoded)
+
+            val newSizeMb = imageBytes.size / 1048576.0
+            val sizeNote = if (originalSizeBytes > 0) {
+                val origMb = originalSizeBytes / 1048576.0
+                val diffPercent = ((originalSizeBytes - imageBytes.size).toDouble() / originalSizeBytes) * 100.0
+                if (diffPercent >= 0) {
+                    "انخفض الحجم من %.2f MB إلى %.2f MB (توفير %.1f%%)".format(origMb, newSizeMb, diffPercent)
+                } else {
+                    "تغير الحجم من %.2f MB إلى %.2f MB (زيادة %.1f%% بسبب جودة JPEG 95)".format(origMb, newSizeMb, -diffPercent)
+                }
+            } else {
+                "الحجم النهائي: %.2f MB".format(newSizeMb)
+            }
+
+            val dimNote = if (scale < 1.0) {
+                "تم تقليص الأبعاد من ${origWidth}×${origHeight} إلى ${outBitmap.width}×${outBitmap.height} لتكون الضلع الأكبر بحد أقصى 2048px."
+            } else {
+                "الأبعاد (${outBitmap.width}×${outBitmap.height}) ضمن الحد الأقصى 2048px ولم تحتاج تصغيراً."
+            }
+
+            improvementSummary.text = "ملخص التحسّن بعد المعالجة:\\n" +
+                "• $dimNote\\n" +
+                "• $sizeNote\\n" +
+                "• تم الحفظ في الاستوديو ضمن مجلد Pictures/PixelForge/$fileName"
+
+            report.text = report.text.toString() + "\\n\\nEXPORT COMPLETE\\nSaved to Gallery: Pictures/PixelForge/$fileName\\n" +
+                "Output: ${outBitmap.width} × ${outBitmap.height}\\nJPEG quality: $jpegQuality\\n" +
+                "Size: %.2f MB".format(newSizeMb)
         } catch (e: Exception) {
             report.text = "Export failed: ${e.message}"
         } finally {
