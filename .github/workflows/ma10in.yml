@@ -3,42 +3,116 @@ name: iOS vs Android Image Upload Lab
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   inspect-and-test-upload:
-    runs-on: macos-latest
+    # macOS حقيقي - إصدار محدد بدلاً من latest
+    runs-on: macos-15
+
+    timeout-minutes: 20
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Create base test image using macOS sips
+      - name: Identify macOS runner
+        run: |
+          echo "=== macOS Version ==="
+          sw_vers
+          echo "=== Hardware ==="
+          uname -a
+          echo "=== Python ==="
+          python3 --version
+          echo "=== sips ==="
+          sips --version
+
+      - name: Install Python dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install Pillow
+
+      - name: Create base test image
         run: |
           mkdir -p test_assets
-          # إنشاء صورة بسيطة 1200x800 بصيغة PNG ثم تحويلها إلى JPEG
+
           python3 - << 'EOF'
           from PIL import Image, ImageDraw
-          img = Image.new("RGB", (1200, 800), color=(30, 90, 180))
-          draw = ImageDraw.Draw(img)
-          draw.rectangle([100, 100, 1100, 700], outline=(255, 255, 255), width=6)
-          img.save("test_assets/sample_base.png")
-          EOF
-          sips -s format jpeg -s formatOptions 85 test_assets/sample_base.png --out test_assets/ios_like.jpg
 
-      - name: Inspect image metadata and dimensions
+          img = Image.new("RGB", (1200, 800), (30, 90, 180))
+          draw = ImageDraw.Draw(img)
+
+          draw.rectangle(
+              [100, 100, 1100, 700],
+              outline=(255, 255, 255),
+              width=6
+          )
+
+          img.save("test_assets/sample_base.png")
+          print("Base image created successfully")
+          EOF
+
+      - name: Convert image using macOS sips
         run: |
-          echo "=== sips info (JPEG) ==="
+          sips -s format jpeg \
+               -s formatOptions 85 \
+               test_assets/sample_base.png \
+               --out test_assets/ios_like.jpg
+
+      - name: Inspect image metadata
+        run: |
+          echo "=== Image metadata ==="
           sips -g all test_assets/ios_like.jpg
+
+          echo "=== File sizes ==="
           ls -lh test_assets/
 
-      - name: Simulate compressed upload variant (like social media compression)
+      - name: Simulate compressed upload
         run: |
-          # محاكاة ضغط المنصة وتصغير الأبعاد قبل/أثناء الرفع
-          sips -Z 1080 -s format jpeg -s formatOptions 70 test_assets/ios_like.jpg --out test_assets/compressed_upload.jpg
-          echo "Original size vs Compressed size:"
-          ls -lh test_assets/ios_like.jpg test_assets/compressed_upload.jpg
+          sips -Z 1080 \
+               -s format jpeg \
+               -s formatOptions 70 \
+               test_assets/ios_like.jpg \
+               --out test_assets/compressed_upload.jpg
 
-      - name: Test multipart/form-data upload via curl
+          ls -lh test_assets/ios_like.jpg \
+                 test_assets/compressed_upload.jpg
+
+      - name: Verify image files
         run: |
-          curl -s -X POST https://httpbin.org/post \
-            -F "platform=ios_simulation" \
-            -F "photo=@test_assets/compressed_upload.jpg;type=image/jpeg" \
-            | python3 -m json.tool | head -n 45
+          python3 - << 'EOF'
+          from PIL import Image
+
+          for path in [
+              "test_assets/sample_base.png",
+              "test_assets/ios_like.jpg",
+              "test_assets/compressed_upload.jpg"
+          ]:
+              img = Image.open(path)
+              img.verify()
+              print(f"VALID: {path}")
+          EOF
+
+      - name: Test multipart upload
+        run: |
+          curl --fail-with-body \
+               --silent \
+               --show-error \
+               --max-time 60 \
+               -X POST https://httpbin.org/post \
+               -F "platform=ios_simulation" \
+               -F "photo=@test_assets/compressed_upload.jpg;type=image/jpeg" \
+               -o response.json
+
+          python3 -m json.tool response.json
+
+      - name: Upload test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-upload-test-results
+          path: |
+            test_assets/
+            response.json
+          if-no-files-found: ignore
