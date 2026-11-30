@@ -1,5 +1,5 @@
 
-name: Build PixelForge APK
+name: PixelForge Build and Apple Resource Lab
 
 on:
   workflow_dispatch:
@@ -11,14 +11,158 @@ permissions:
   contents: read
 
 jobs:
+
+  apple-resources:
+    name: macOS Apple Resources
+    runs-on: macos-15-intel
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Inspect Apple Fonts and Render Emoji
+        shell: bash
+        run: |
+          mkdir -p apple-resources/fonts
+          mkdir -p apple-resources/emoji
+
+          cat > apple-resources/inspect.swift <<'SWIFT'
+          import AppKit
+          import Foundation
+
+          let output = "apple-resources"
+          let emojiDir = "\(output)/emoji"
+
+          try FileManager.default.createDirectory(
+              atPath: emojiDir,
+              withIntermediateDirectories: true
+          )
+
+          let fonts = NSFontManager.shared.availableFonts
+          let selected = fonts.filter {
+              let name = $0.lowercased()
+              return name.contains("sf") ||
+                     name.contains("emoji") ||
+                     name.contains("arabic")
+          }
+
+          let report = """
+          PIXELFORGE APPLE RESOURCE REPORT
+
+          macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)
+
+          AVAILABLE FONTS:
+          \(selected.joined(separator: "\n"))
+
+          """
+
+          try report.write(
+              toFile: "\(output)/font-report.txt",
+              atomically: true,
+              encoding: .utf8
+          )
+
+          let emojis = [
+              "❤️", "😂", "😍", "🥰", "🔥",
+              "✨", "📸", "😎", "🥹", "😭",
+              "🙏", "👍", "🎉", "💯", "🌹",
+              "🫶", "🤍", "🖤", "😘", "🥺",
+              "😇", "😉", "😊", "🤩", "💖",
+              "💕", "💗", "🌸", "🌙", "⭐",
+              "☀️", "🌈", "🦋", "🐱", "🐻",
+              "🍓", "🍒", "☕", "🎵", "💫"
+          ]
+
+          let font = NSFont(
+              name: "AppleColorEmoji",
+              size: 128
+          ) ?? NSFont.systemFont(ofSize: 128)
+
+          for (index, emoji) in emojis.enumerated() {
+
+              let rep = NSBitmapImageRep(
+                  bitmapDataPlanes: nil,
+                  pixelsWide: 256,
+                  pixelsHigh: 256,
+                  bitsPerSample: 8,
+                  samplesPerPixel: 4,
+                  hasAlpha: true,
+                  isPlanar: false,
+                  colorSpaceName: .deviceRGB,
+                  bytesPerRow: 0,
+                  bitsPerPixel: 0
+              )!
+
+              let context = NSGraphicsContext(bitmapImageRep: rep)!
+
+              NSGraphicsContext.saveGraphicsState()
+              NSGraphicsContext.current = context
+
+              NSColor.clear.set()
+              NSRect(x: 0, y: 0, width: 256, height: 256).fill()
+
+              let attributed = NSAttributedString(
+                  string: emoji,
+                  attributes: [
+                      .font: font,
+                      .foregroundColor: NSColor.white
+                  ]
+              )
+
+              let size = attributed.size()
+
+              attributed.draw(
+                  at: NSPoint(
+                      x: (256 - size.width) / 2,
+                      y: (256 - size.height) / 2
+                  )
+              )
+
+              context.flushGraphics()
+              NSGraphicsContext.restoreGraphicsState()
+
+              let data = rep.representation(
+                  using: .png,
+                  properties: [:]
+              )!
+
+              let filename = String(format: "emoji_%02d.png", index)
+
+              try data.write(
+                  to: URL(fileURLWithPath: "\(emojiDir)/\(filename)")
+              )
+          }
+
+          try emojis.joined(separator: "\n").write(
+              toFile: "\(output)/emoji-map.txt",
+              atomically: true,
+              encoding: .utf8
+          )
+
+          print("Apple resource inspection completed.")
+          print("Rendered \(emojis.count) emoji images.")
+          print(report)
+          SWIFT
+
+          swift apple-resources/inspect.swift
+
+      - name: Upload Apple Resources
+        uses: actions/upload-artifact@v4
+        with:
+          name: PixelForge-Apple-Resources
+          path: apple-resources/
+          if-no-files-found: error
+          retention-days: 30
+
   build:
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Java 17
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -39,7 +183,7 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build Debug APK
+      - name: Build APK
         run: gradle --no-daemon assembleDebug
 
       - name: Upload APK
