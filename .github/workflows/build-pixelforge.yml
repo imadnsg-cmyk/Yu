@@ -22,19 +22,16 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: "platform-tools"
-
-      - name: Install Android packages
-        run: |
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          packages: "platform-tools;platforms;android-35;build-tools;35.0.0"
 
       - name: Generate PixelForge project
         run: python3 tools/create_project.py
 
-      - name: Set up Gradle
+      - name: Set up Gradle with cache
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
       - name: Build APK
         run: gradle --no-daemon assembleDebug
@@ -44,3 +41,4 @@ jobs:
         with:
           name: PixelForge-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
